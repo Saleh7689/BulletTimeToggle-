@@ -1,5 +1,6 @@
 #include <mod/amlmod.h>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -37,7 +38,9 @@ static const char* BASES[] = {
     "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/files/BulletTime/",
     "/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/BulletTime/",
 };
-static void* texture = nullptr;
+static void* texOff = nullptr;   // icon + red slash
+static void* texOn = nullptr;    // icon + green ring and dot
+static std::atomic<double> drawnAt{0};
 static std::atomic<bool> tapped{false};
 static int finger = -1;
 static bool active = false;
@@ -90,6 +93,53 @@ static void LoadSettings() {
     }
 }
 
+// Blends one colour over a pixel; cover is 0..1 (soft edges).
+static void Blend(uint8_t* p, int r, int g, int b, float cover) {
+    if (cover <= 0) return;
+    if (cover > 1) cover = 1;
+    float old = p[3] / 255.0f * (1 - cover), out = cover + old;
+    p[0] = (uint8_t)((r * cover + p[0] * old) / out + 0.5f);
+    p[1] = (uint8_t)((g * cover + p[1] * old) / out + 0.5f);
+    p[2] = (uint8_t)((b * cover + p[2] * old) / out + 0.5f);
+    p[3] = (uint8_t)(out * 255 + 0.5f);
+}
+
+// Draws the button state on an RGBA image (first row = top).
+static void Decorate(uint8_t* data, int w, int h, bool on) {
+    float size = (float)(w < h ? w : h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            float dx = x + 0.5f - w / 2.0f, dy = y + 0.5f - h / 2.0f;
+            float dist = sqrtf(dx * dx + dy * dy);
+            uint8_t* p = data + (y * w + x) * 4;
+            if (on) {   // ring on the edge + centre dot
+                Blend(p, 40, 210, 90, size * 0.030f - fabsf(dist - size * 0.443f) + 0.5f);
+                Blend(p, 40, 210, 90, size * 0.060f - dist + 0.5f);
+            } else {    // slash: top-left to bottom-right
+                float along = (dx + dy) * 0.70711f, across = fabsf(dx - dy) * 0.70711f;
+                float extra = fmaxf(fabsf(along) - size * 0.40f, 0);   // rounded ends
+                float d = sqrtf(across * across + extra * extra);
+                Blend(p, 225, 50, 40, size * 0.038f - d + 0.5f);
+            }
+        }
+}
+
+static void* MakeTexture(const uint8_t* data, int w, int h) {
+    void* result = nullptr;
+    RwImage* img = ImageCreate(w, h, 32);
+    if (img && ImageAlloc(img)) {
+        for (int y = 0; y < h; ++y) memcpy(img->pixels + y * img->stride, data + (h - 1 - y) * w * 4, w * 4);
+        int rw, rh, rd, rf;
+        FindFormat(img, 4 /* texture */, &rw, &rh, &rd, &rf);
+        if (void* raster = RasterCreate(rw, rh, rd, rf)) {
+            RasterSetFromImage(raster, img);
+            result = TextureCreate(raster);
+        }
+    }
+    if (img) ImageDestroy(img);
+    return result;
+}
+
 static void LoadTexture() {
     char path[300]; int w = 0, h = 0, n;
     uint8_t* data = nullptr;
@@ -98,19 +148,16 @@ static void LoadTexture() {
         if ((data = stbi_load(path, &w, &h, &n, 4))) break;
     }
     if (!data) { Log("PNG not found or unreadable"); return; }
-    RwImage* img = ImageCreate(w, h, 32);
-    if (img && ImageAlloc(img)) {
-        for (int y = 0; y < h; ++y) memcpy(img->pixels + y * img->stride, data + (h - 1 - y) * w * 4, w * 4);
-        int rw, rh, rd, rf;
-        FindFormat(img, 4 /* texture */, &rw, &rh, &rd, &rf);
-        if (void* raster = RasterCreate(rw, rh, rd, rf)) {
-            RasterSetFromImage(raster, img);
-            texture = TextureCreate(raster);
-        }
-    }
-    if (img) ImageDestroy(img);
+    size_t bytes = (size_t)w * h * 4;
+    uint8_t* copy = new uint8_t[bytes];
+    memcpy(copy, data, bytes);
+    Decorate(data, w, h, false);
+    Decorate(copy, w, h, true);
+    texOff = MakeTexture(data, w, h);
+    texOn = MakeTexture(copy, w, h);
+    delete[] copy;
     stbi_image_free(data);
-    Log(texture ? "PNG loaded" : "PNG read, texture failed");
+    Log(texOff && texOn ? "PNG loaded" : "PNG read, texture failed");
 }
 
 DECL_HOOKv(HudDraw) {
@@ -140,8 +187,10 @@ DECL_HOOKv(HudDraw) {
     float cx = btnX * sx, cy = btnY * sy, half = btnSize * sy / 2;
     CRect button{cx - half, cy - half, cx + half, cy + half};
     CRGBA white{255, 255, 255, 255};
-    if (texture) DrawSprite(&texture, button, white);
+    void** tex = active ? &texOn : &texOff;
+    if (*tex) DrawSprite(tex, button, white);
     else DrawRect(button, CRGBA{255, 0, 0, 160});   // red square = PNG not found
+    drawnAt = now;
 
     if (active && seconds > 0) {
         float x = barX * sx, y = barY * sy, w = barW * sx, h = barH * sy;
@@ -154,7 +203,7 @@ DECL_HOOKv(HudDraw) {
 DECL_HOOKv(TouchEvent, int type, int id, int x, int y) {   // 1 = up, 2 = down, 3 = move
     float sx = screen->width / 640.0f, sy = screen->height / 448.0f;
     float half = btnSize * sy / 2, dx = x - btnX * sx, dy = y - btnY * sy;
-    if (type == 2 && dx >= -half && dx <= half && dy >= -half && dy <= half) {
+    if (type == 2 && Now() - drawnAt < 0.2 && dx >= -half && dx <= half && dy >= -half && dy <= half) {
         finger = id;
         tapped = true;
         return;                        // don't pass button touches to the game
