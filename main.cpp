@@ -33,6 +33,9 @@ static RsGlobalT* screen;
 // Settings (screen = 640 x 448)
 static float btnX = 320, btnY = 42, btnSize = 44, barX = 456, barY = 98, barW = 100, barH = 5;
 static float speed = 0.3f, seconds = 8;
+// Screen tint while slow motion is used in a vehicle: colour 0-255, alpha 0 = invisible
+static float tintR = 0, tintG = 255, tintB = 0, tintAlpha = 60;
+static void* (*FindPlayerVehicle)(int, bool);
 
 static const char* BASES[] = {
     "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/files/BulletTime/",
@@ -71,7 +74,8 @@ static void LoadSettings() {
     struct { const char* key; float* v; } keys[] = {
         {"ButtonX", &btnX}, {"ButtonY", &btnY}, {"ButtonSize", &btnSize},
         {"BarX", &barX}, {"BarY", &barY}, {"BarWidth", &barW}, {"BarHeight", &barH},
-        {"Speed", &speed}, {"Seconds", &seconds}};
+        {"Speed", &speed}, {"Seconds", &seconds},
+        {"TintR", &tintR}, {"TintG", &tintG}, {"TintB", &tintB}, {"TintAlpha", &tintAlpha}};
     char path[300], line[100], key[40]; float v;
     for (const char* base : BASES) {
         snprintf(path, sizeof(path), "%sBulletTime.ini", base);
@@ -160,7 +164,13 @@ static void LoadTexture() {
     Log(texOff && texOn ? "PNG loaded" : "PNG read, texture failed");
 }
 
+static uint8_t Byte(float v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
+
 DECL_HOOKv(HudDraw) {
+    // Drawn before the HUD, so the bars and radar stay clear on top of the tint.
+    if (active && FindPlayerPed(0) && FindPlayerVehicle(-1, false))
+        DrawRect(CRect{0, 0, (float)screen->width, (float)screen->height},
+                 CRGBA{Byte(tintR), Byte(tintG), Byte(tintB), Byte(tintAlpha)});
     HudDraw();
     double now = Now();
     float dt = (float)(now - lastTime);
@@ -231,6 +241,7 @@ ON_MOD_LOAD() {
     SYM(RasterSetFromImage, "_Z20RwRasterSetFromImageP8RwRasterP7RwImage");
     SYM(TextureCreate, "_Z15RwTextureCreateP8RwRaster");
     SYM(FindPlayerPed, "_Z13FindPlayerPedi");
+    SYM(FindPlayerVehicle, "_Z17FindPlayerVehicleib");
     SYM(timeScale, "_ZN6CTimer13ms_fTimeScaleE");
     SYM(screen, "RsGlobal");
     HOOK(HudDraw, aml->GetSym(game, "_ZN4CHud4DrawEv"));
