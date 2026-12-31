@@ -36,7 +36,9 @@ static RsGlobalT* screen;
 static float btnX = 320, btnY = 42, btnSize = 44, barX = 456, barY = 98, barW = 100, barH = 5;
 static float speed = 0.3f, seconds = 8;
 // Screen tint while slow motion is used in a vehicle: colour 0-255, alpha 0 = invisible
-static float tintR = 255, tintG = 190, tintB = 60, tintAlpha = 45;
+static float tintR = 40, tintG = 255, tintB = 80, tintAlpha = 45;
+static float vignette = 1;         // strength of effect/vignette.png, 0..1
+static void* vignetteTex = nullptr;
 static float grip = 1.6f;          // tyre grip while the ability runs, 1 = normal
 static float volume = 0.8f;        // ability sounds, 0 = off
 static float recharge = 30;        // seconds to refill an empty meter
@@ -82,7 +84,7 @@ static void LoadSettings() {
         {"ButtonX", &btnX}, {"ButtonY", &btnY}, {"ButtonSize", &btnSize},
         {"BarX", &barX}, {"BarY", &barY}, {"BarWidth", &barW}, {"BarHeight", &barH},
         {"Speed", &speed}, {"Seconds", &seconds},
-        {"TintR", &tintR}, {"TintG", &tintG}, {"TintB", &tintB}, {"TintAlpha", &tintAlpha}, {"Recharge", &recharge}, {"Grip", &grip}, {"SoundVolume", &volume}};
+        {"TintR", &tintR}, {"TintG", &tintG}, {"TintB", &tintB}, {"TintAlpha", &tintAlpha}, {"Recharge", &recharge}, {"Vignette", &vignette}, {"Grip", &grip}, {"SoundVolume", &volume}};
     char path[300], line[100], key[40]; float v;
     for (const char* base : BASES) {
         snprintf(path, sizeof(path), "%sBulletTime.ini", base);
@@ -149,6 +151,24 @@ static void* MakeTexture(const uint8_t* data, int w, int h) {
     }
     if (img) ImageDestroy(img);
     return result;
+}
+
+static void LoadVignette() {
+    char path[300]; int w = 0, h = 0, n;
+    uint8_t* data = nullptr;
+    for (const char* base : BASES) {
+        snprintf(path, sizeof(path), "%seffect/vignette.png", base);
+        if ((data = stbi_load(path, &w, &h, &n, 4))) break;
+    }
+    if (!data) { Log("vignette.png not found"); return; }
+    const int N = 256;                 // power of two, safe on every GPU
+    static uint8_t out[N * N * 4];
+    for (int y = 0; y < N; ++y)
+        for (int x = 0; x < N; ++x)
+            memcpy(out + (y * N + x) * 4, data + ((y * h / N) * w + x * w / N) * 4, 4);
+    stbi_image_free(data);
+    vignetteTex = MakeTexture(out, N, N);
+    Log(vignetteTex ? "vignette loaded" : "vignette texture failed");
 }
 
 static void LoadTexture() {
@@ -244,13 +264,10 @@ DECL_HOOKv(HudDraw) {
         float W = (float)screen->width, H = (float)screen->height;
         DrawRect(CRect{0, 0, W, H},
                  CRGBA{Byte(tintR), Byte(tintG), Byte(tintB), Byte(tintAlpha * blend)});
-        CRGBA edge{0, 0, 0, Byte(22 * blend)};
-        for (int i = 1; i <= 4; ++i) {          // soft dark edges
-            float x = W * 0.025f * i, y = H * 0.035f * i;
-            DrawRect(CRect{0, 0, W, y}, edge);
-            DrawRect(CRect{0, H - y, W, H}, edge);
-            DrawRect(CRect{0, 0, x, H}, edge);
-            DrawRect(CRect{W - x, 0, W, H}, edge);
+        if (vignetteTex) {                  // the image stretched over the whole screen
+            float v = vignette < 0 ? 0 : vignette > 1 ? 1 : vignette;
+            DrawSprite(&vignetteTex, CRect{0, 0, W, H},
+                       CRGBA{255, 255, 255, Byte(255 * v * blend)});
         }
     }
     HudDraw();
@@ -262,6 +279,7 @@ DECL_HOOKv(HudDraw) {
         loaded = true;
         LoadSettings();
         LoadTexture();
+        LoadVignette();
         MakeSounds();
     }
     if (!FindPlayerPed(0)) {
