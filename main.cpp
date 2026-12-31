@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cmath>
+#include <dlfcn.h>
 #include <cstring>
 #include <ctime>
 #include <sys/stat.h>
@@ -34,7 +36,12 @@ static RsGlobalT* screen;
 static float btnX = 320, btnY = 42, btnSize = 44, barX = 456, barY = 98, barW = 100, barH = 5;
 static float speed = 0.3f, seconds = 8;
 // Screen tint while slow motion is used in a vehicle: colour 0-255, alpha 0 = invisible
-static float tintR = 0, tintG = 255, tintB = 0, tintAlpha = 60;
+static float tintR = 255, tintG = 190, tintB = 60, tintAlpha = 45;
+static float grip = 1.6f;          // tyre grip while the ability runs, 1 = normal
+static float volume = 0.8f;        // ability sounds, 0 = off
+static float recharge = 30;        // seconds to refill an empty meter
+static float energy = 1, blend = 0; // meter 0..1, and fade in/out 0..1
+static bool inCar = false;         // the ability was started in a vehicle
 static void* (*FindPlayerVehicle)(int, bool);
 
 static const char* BASES[] = {
@@ -75,7 +82,7 @@ static void LoadSettings() {
         {"ButtonX", &btnX}, {"ButtonY", &btnY}, {"ButtonSize", &btnSize},
         {"BarX", &barX}, {"BarY", &barY}, {"BarWidth", &barW}, {"BarHeight", &barH},
         {"Speed", &speed}, {"Seconds", &seconds},
-        {"TintR", &tintR}, {"TintG", &tintG}, {"TintB", &tintB}, {"TintAlpha", &tintAlpha}};
+        {"TintR", &tintR}, {"TintG", &tintG}, {"TintB", &tintB}, {"TintAlpha", &tintAlpha}, {"Recharge", &recharge}, {"Grip", &grip}, {"SoundVolume", &volume}};
     char path[300], line[100], key[40]; float v;
     for (const char* base : BASES) {
         snprintf(path, sizeof(path), "%sBulletTime.ini", base);
@@ -164,13 +171,88 @@ static void LoadTexture() {
     Log(texOff && texOn ? "PNG loaded" : "PNG read, texture failed");
 }
 
+// Sounds are generated here and played through the game's own OpenAL library.
+static void (*alPlay)(unsigned);
+static void (*alGain)(unsigned, int, float);
+static unsigned sounds[2];
+
+static void MakeSounds() {
+    void* al = dlopen("libOpenAL64.so", RTLD_NOW);
+    if (!al) return;
+    auto genBuffers = (void (*)(int, unsigned*))dlsym(al, "alGenBuffers");
+    auto bufferData = (void (*)(unsigned, int, const void*, int, int))dlsym(al, "alBufferData");
+    auto genSources = (void (*)(int, unsigned*))dlsym(al, "alGenSources");
+    auto sourcei = (void (*)(unsigned, int, int))dlsym(al, "alSourcei");
+    auto gain = (void (*)(unsigned, int, float))dlsym(al, "alSourcef");
+    auto play = (void (*)(unsigned))dlsym(al, "alSourcePlay");
+    if (!genBuffers || !bufferData || !genSources || !sourcei || !gain || !play) return;
+    const int RATE = 22050, N = RATE * 7 / 10;
+    static int16_t pcm[N];
+    unsigned buffers[2];
+    genBuffers(2, buffers);
+    genSources(2, sounds);
+    for (int k = 0; k < 2; ++k) {          // 0 = start (falling), 1 = stop (rising)
+        float phase = 0, noise = 0;
+        uint32_t seed = 12345;
+        for (int i = 0; i < N; ++i) {
+            float t = (float)i / N, p = k == 0 ? t : 1 - t;
+            phase += 6.2831853f * (420 - 360 * p) / RATE;
+            seed = seed * 1103515245 + 12345;
+            noise += ((int)((seed >> 16) & 0x7fff) - 16384 - noise) * (0.25f - 0.22f * p);
+            float env = fminf(1.0f, fminf(i / 400.0f, (N - i) / 4000.0f));
+            pcm[i] = (int16_t)((sinf(phase) * 11000 + noise * 0.8f) * env);
+        }
+        bufferData(buffers[k], 0x1101 /* mono16 */, pcm, sizeof(pcm), RATE);
+        sourcei(sounds[k], 0x202 /* relative */, 1);
+        sourcei(sounds[k], 0x1009 /* buffer */, (int)buffers[k]);
+    }
+    alPlay = play;
+    alGain = gain;
+}
+
+static void PlayAbility(int which) {
+    if (!alPlay || volume <= 0) return;
+    alGain(sounds[which], 0x100A /* gain */, volume);
+    alPlay(sounds[which]);
+}
+
+// More tyre grip for the player's vehicle only, so it turns and holds the road better.
+static float Boost(void* vehicle) {
+    if (!active || !inCar || vehicle != FindPlayerVehicle(-1, false)) return 1.0f;
+    return grip < 1 ? 1 : grip > 2.5f ? 2.5f : grip;
+}
+
+DECL_HOOKv(CarWheel, void* self, void* fwd, void* right, void* speed, void* point, int onGround,
+           float thrust, float brake, float adhesion, char id, float* wheelSpeed, void* state,
+           uint16_t status) {
+    CarWheel(self, fwd, right, speed, point, onGround, thrust, brake, adhesion * Boost(self),
+             id, wheelSpeed, state, status);
+}
+
+DECL_HOOKv(BikeWheel, void* self, void* fwd, void* right, void* speed, void* point, int onGround,
+           float thrust, float brake, float adhesion, float destab, char id, float* wheelSpeed,
+           void* state, int special, uint16_t status) {
+    BikeWheel(self, fwd, right, speed, point, onGround, thrust, brake, adhesion * Boost(self),
+              destab, id, wheelSpeed, state, special, status);
+}
+
 static uint8_t Byte(float v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
 
 DECL_HOOKv(HudDraw) {
     // Drawn before the HUD, so the bars and radar stay clear on top of the tint.
-    if (active && FindPlayerPed(0) && FindPlayerVehicle(-1, false))
-        DrawRect(CRect{0, 0, (float)screen->width, (float)screen->height},
-                 CRGBA{Byte(tintR), Byte(tintG), Byte(tintB), Byte(tintAlpha)});
+    if (inCar && blend > 0.01f) {
+        float W = (float)screen->width, H = (float)screen->height;
+        DrawRect(CRect{0, 0, W, H},
+                 CRGBA{Byte(tintR), Byte(tintG), Byte(tintB), Byte(tintAlpha * blend)});
+        CRGBA edge{0, 0, 0, Byte(22 * blend)};
+        for (int i = 1; i <= 4; ++i) {          // soft dark edges
+            float x = W * 0.025f * i, y = H * 0.035f * i;
+            DrawRect(CRect{0, 0, W, y}, edge);
+            DrawRect(CRect{0, H - y, W, H}, edge);
+            DrawRect(CRect{0, 0, x, H}, edge);
+            DrawRect(CRect{W - x, 0, W, H}, edge);
+        }
+    }
     HudDraw();
     double now = Now();
     float dt = (float)(now - lastTime);
@@ -180,18 +262,33 @@ DECL_HOOKv(HudDraw) {
         loaded = true;
         LoadSettings();
         LoadTexture();
+        MakeSounds();
     }
-    if (!FindPlayerPed(0)) { if (active) { active = false; *timeScale = 1.0f; } return; }
+    if (!FindPlayerPed(0)) {
+        if (active || blend > 0) *timeScale = 1.0f;
+        active = false; blend = 0;
+        return;
+    }
+    bool driving = FindPlayerVehicle(-1, false) != nullptr;
+    bool wasActive = active;
 
     if (tapped.exchange(false)) {
-        active = !active;
-        if (active) left = seconds; else *timeScale = 1.0f;
+        if (active) active = false;
+        else if (energy > 0.05f) { active = true; inCar = driving; }
     }
+    if (active && inCar && !driving) active = false;   // left the vehicle
     if (active) {
-        left -= dt;
-        if (left <= 0) { active = false; *timeScale = 1.0f; }
-        else *timeScale = speed;
+        if (seconds > 0) energy -= dt / seconds;
+        if (energy <= 0) { energy = 0; active = false; }
+    } else if (recharge > 0) {
+        energy += dt / recharge;
+        if (energy > 1) energy = 1;
     }
+    if (active != wasActive) PlayAbility(active ? 0 : 1);
+    float before = blend;                              // smooth slow down and speed up
+    blend += (active ? 4 : -4) * dt;
+    blend = blend < 0 ? 0 : blend > 1 ? 1 : blend;
+    if (blend > 0 || before > 0) *timeScale = 1.0f - (1.0f - speed) * blend;
 
     float sx = screen->width / 640.0f, sy = screen->height / 448.0f;
     float cx = btnX * sx, cy = btnY * sy, half = btnSize * sy / 2;
@@ -202,11 +299,11 @@ DECL_HOOKv(HudDraw) {
     else DrawRect(button, CRGBA{255, 0, 0, 160});   // red square = PNG not found
     drawnAt = now;
 
-    if (active && seconds > 0) {
+    if (active || energy < 1) {
         float x = barX * sx, y = barY * sy, w = barW * sx, h = barH * sy;
         DrawRect(CRect{x - 3, y - h / 2 - 3, x + w + 3, y + h / 2 + 3}, CRGBA{0, 0, 0, 255});
-        DrawRect(CRect{x, y - h / 2, x + w, y + h / 2}, CRGBA{0, 70, 0, 255});
-        DrawRect(CRect{x, y - h / 2, x + w * (left / seconds), y + h / 2}, CRGBA{0, 255, 0, 255});
+        DrawRect(CRect{x, y - h / 2, x + w, y + h / 2}, CRGBA{80, 65, 0, 255});
+        DrawRect(CRect{x, y - h / 2, x + w * energy, y + h / 2}, CRGBA{240, 200, 40, 255});
     }
 }
 
@@ -244,6 +341,8 @@ ON_MOD_LOAD() {
     SYM(FindPlayerVehicle, "_Z17FindPlayerVehicleib");
     SYM(timeScale, "_ZN6CTimer13ms_fTimeScaleE");
     SYM(screen, "RsGlobal");
+    HOOK(CarWheel, aml->GetSym(game, "_ZN8CVehicle12ProcessWheelER7CVectorS1_S1_S1_ifffcPfP11tWheelStatet"));
+    HOOK(BikeWheel, aml->GetSym(game, "_ZN8CVehicle16ProcessBikeWheelER7CVectorS1_S1_S1_iffffcPfP11tWheelState17eBikeWheelSpecialt"));
     HOOK(HudDraw, aml->GetSym(game, "_ZN4CHud4DrawEv"));
     HOOK(TouchEvent, aml->GetSym(game, "_Z14AND_TouchEventiiii"));
 }
