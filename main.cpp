@@ -258,7 +258,6 @@ DECL_HOOKv(BikeWheel, void* self, void* fwd, void* right, void* speed, void* poi
 }
 
 // When the ability may be used
-static bool (*IsWideScreen)();
 static void* (*GetPad)(int);
 static bool (*GetTarget)(void*, bool);
 static int (*Appearance)(const void*);
@@ -268,7 +267,7 @@ static uint8_t* menusOpen;          // weapon shops and other script menus
 static double aimedAt = -10;
 
 static bool Cinematic() {
-    return *cutscene || IsWideScreen() || !*displayHud || *menusOpen > 0;
+    return *cutscene || !*displayHud || *menusOpen > 0;
 }
 
 static uint8_t Byte(float v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
@@ -382,7 +381,6 @@ ON_MOD_LOAD() {
     SYM(TextureCreate, "_Z15RwTextureCreateP8RwRaster");
     SYM(FindPlayerPed, "_Z13FindPlayerPedi");
     SYM(FindPlayerVehicle, "_Z17FindPlayerVehicleib");
-    SYM(IsWideScreen, "_Z12IsWideScreenv");
     SYM(GetPad, "_ZN4CPad6GetPadEi");
     SYM(GetTarget, "_ZN4CPad9GetTargetEb");
     SYM(Appearance, "_ZNK8CVehicle20GetVehicleAppearanceEv");
