@@ -118,8 +118,8 @@ static void Load() {
     stbi_image_free(data);
 }
 
-DECL_HOOKv(HudDraw) {
-    HudDraw();
+DECL_HOOKv(ArmourHud) {
+    ArmourHud();
     if (!loaded) { loaded = true; Load(); MakeCircle(); }
     uint8_t* ped = FindPlayerPed(0);
     bool pressed = tapped.exchange(false);
@@ -146,7 +146,7 @@ DECL_HOOKv(HudDraw) {
     drawnAt = Now();
 }
 
-DECL_HOOKv(TouchEvent, int type, int id, int x, int y) {
+DECL_HOOKv(ArmourTouch, int type, int id, int x, int y) {
     float sx = screen->width / 640.0f, sy = screen->height / 448.0f;
     float half = iconSize * sy / 2 * backScale, dx = x - iconX * sx, dy = y - iconY * sy;
     if (type == 2 && Now() - drawnAt < 0.2 && dx >= -half && dx <= half && dy >= -half && dy <= half) {
@@ -158,7 +158,7 @@ DECL_HOOKv(TouchEvent, int type, int id, int x, int y) {
         if (type == 1) finger = -1;
         return;
     }
-    TouchEvent(type, id, x, y);
+    ArmourTouch(type, id, x, y);
 }
 
 ON_MOD_LOAD() {
@@ -179,6 +179,6 @@ ON_MOD_LOAD() {
     SYM(screen, "RsGlobal");
     SYM(camera, "TheCamera");
     SYM(cutscene, "_ZN12CCutsceneMgr10ms_runningE");
-    HOOK(HudDraw, aml->GetSym(game, "_ZN4CHud4DrawEv"));
-    HOOK(TouchEvent, aml->GetSym(game, "_Z14AND_TouchEventiiii"));
+    HOOK(ArmourHud, aml->GetSym(game, "_ZN4CHud4DrawEv"));
+    HOOK(ArmourTouch, aml->GetSym(game, "_Z14AND_TouchEventiiii"));
 }
