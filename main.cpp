@@ -41,6 +41,7 @@ static float vignette = 1;         // strength of effect/vignette.png, 0..1
 static void* vignetteTex = nullptr;
 static float grip = 1.6f;          // tyre grip while the ability runs, 1 = normal
 static float volume = 0.8f;        // ability sounds, 0 = off
+static float barR = 0, barG = 255, barB = 0;   // meter colour
 static float recharge = 30;        // seconds to refill an empty meter
 static float energy = 1, blend = 0; // meter 0..1, and fade in/out 0..1
 static bool inCar = false;         // the ability was started in a vehicle
@@ -84,7 +85,7 @@ static void LoadSettings() {
         {"ButtonX", &btnX}, {"ButtonY", &btnY}, {"ButtonSize", &btnSize},
         {"BarX", &barX}, {"BarY", &barY}, {"BarWidth", &barW}, {"BarHeight", &barH},
         {"Speed", &speed}, {"Seconds", &seconds},
-        {"TintR", &tintR}, {"TintG", &tintG}, {"TintB", &tintB}, {"TintAlpha", &tintAlpha}, {"Recharge", &recharge}, {"Vignette", &vignette}, {"Grip", &grip}, {"SoundVolume", &volume}};
+        {"TintR", &tintR}, {"TintG", &tintG}, {"TintB", &tintB}, {"TintAlpha", &tintAlpha}, {"Recharge", &recharge}, {"BarR", &barR}, {"BarG", &barG}, {"BarB", &barB}, {"Vignette", &vignette}, {"Grip", &grip}, {"SoundVolume", &volume}};
     char path[300], line[100], key[40]; float v;
     for (const char* base : BASES) {
         snprintf(path, sizeof(path), "%sBulletTime.ini", base);
@@ -320,8 +321,8 @@ DECL_HOOKv(HudDraw) {
     if (active || energy < 1) {
         float x = barX * sx, y = barY * sy, w = barW * sx, h = barH * sy;
         DrawRect(CRect{x - 3, y - h / 2 - 3, x + w + 3, y + h / 2 + 3}, CRGBA{0, 0, 0, 255});
-        DrawRect(CRect{x, y - h / 2, x + w, y + h / 2}, CRGBA{80, 65, 0, 255});
-        DrawRect(CRect{x, y - h / 2, x + w * energy, y + h / 2}, CRGBA{240, 200, 40, 255});
+        DrawRect(CRect{x, y - h / 2, x + w, y + h / 2}, CRGBA{Byte(barR / 3), Byte(barG / 3), Byte(barB / 3), 255});
+        DrawRect(CRect{x, y - h / 2, x + w * energy, y + h / 2}, CRGBA{Byte(barR), Byte(barG), Byte(barB), 255});
     }
 }
 
