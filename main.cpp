@@ -258,8 +258,7 @@ DECL_HOOKv(BikeWheel, void* self, void* fwd, void* right, void* speed, void* poi
 }
 
 // When the ability may be used
-static void* (*GetPad)(int);
-static bool (*GetTarget)(void*, bool);
+static uint8_t* camera;             // TheCamera
 static int (*Appearance)(const void*);
 static bool* cutscene;
 static bool* displayHud;
@@ -305,7 +304,8 @@ DECL_HOOKv(HudDraw) {
     bool driving = vehicle != nullptr;
     bool wasActive = active;
     bool cinematic = Cinematic();
-    if (!driving && GetTarget(GetPad(0), false)) aimedAt = now;
+    // TheCamera.m_PlayerWeaponMode (offset 0x80C here) is set only while aiming
+    if (!driving && *reinterpret_cast<uint16_t*>(camera + 0x80C) != 0) aimedAt = now;
     int kind = driving ? Appearance(vehicle) : 0;      // 1 car, 2 bike, 3 heli, 4 boat, 5 plane
     bool usable = !cinematic && (driving ? (kind == 1 || kind == 2) : now - aimedAt < 0.15);
 
@@ -381,8 +381,7 @@ ON_MOD_LOAD() {
     SYM(TextureCreate, "_Z15RwTextureCreateP8RwRaster");
     SYM(FindPlayerPed, "_Z13FindPlayerPedi");
     SYM(FindPlayerVehicle, "_Z17FindPlayerVehicleib");
-    SYM(GetPad, "_ZN4CPad6GetPadEi");
-    SYM(GetTarget, "_ZN4CPad9GetTargetEb");
+    SYM(camera, "TheCamera");
     SYM(Appearance, "_ZNK8CVehicle20GetVehicleAppearanceEv");
     SYM(cutscene, "_ZN12CCutsceneMgr10ms_runningE");
     SYM(displayHud, "_ZN11CTheScripts11bDisplayHudE");
