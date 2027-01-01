@@ -257,11 +257,25 @@ DECL_HOOKv(BikeWheel, void* self, void* fwd, void* right, void* speed, void* poi
               destab, id, wheelSpeed, state, special, status);
 }
 
+// When the ability may be used
+static bool (*IsWideScreen)();
+static void* (*GetPad)(int);
+static bool (*GetTarget)(void*, bool);
+static int (*Appearance)(const void*);
+static bool* cutscene;
+static bool* displayHud;
+static uint8_t* menusOpen;          // weapon shops and other script menus
+static double aimedAt = -10;
+
+static bool Cinematic() {
+    return *cutscene || IsWideScreen() || !*displayHud || *menusOpen > 0;
+}
+
 static uint8_t Byte(float v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
 
 DECL_HOOKv(HudDraw) {
     // Drawn before the HUD, so the bars and radar stay clear on top of the tint.
-    if (inCar && blend > 0.01f) {
+    if (blend > 0.01f && !Cinematic()) {   // in vehicles and on foot
         float W = (float)screen->width, H = (float)screen->height;
         DrawRect(CRect{0, 0, W, H},
                  CRGBA{Byte(tintR), Byte(tintG), Byte(tintB), Byte(tintAlpha * blend)});
@@ -288,14 +302,21 @@ DECL_HOOKv(HudDraw) {
         active = false; blend = 0;
         return;
     }
-    bool driving = FindPlayerVehicle(-1, false) != nullptr;
+    void* vehicle = FindPlayerVehicle(-1, false);
+    bool driving = vehicle != nullptr;
     bool wasActive = active;
+    bool cinematic = Cinematic();
+    if (!driving && GetTarget(GetPad(0), false)) aimedAt = now;
+    int kind = driving ? Appearance(vehicle) : 0;      // 1 car, 2 bike, 3 heli, 4 boat, 5 plane
+    bool usable = !cinematic && (driving ? (kind == 1 || kind == 2) : now - aimedAt < 0.15);
 
-    if (tapped.exchange(false)) {
+    bool pressed = tapped.exchange(false);
+    if (pressed && usable) {
         if (active) active = false;
         else if (energy > 0.05f) { active = true; inCar = driving; }
     }
-    if (active && inCar && !driving) active = false;   // left the vehicle
+    if (active && (!usable || (inCar && !driving))) active = false;
+    if (active) inCar = driving;
     if (active) {
         if (seconds > 0) energy -= dt / seconds;
         if (energy <= 0) { energy = 0; active = false; }
@@ -307,7 +328,10 @@ DECL_HOOKv(HudDraw) {
     float before = blend;                              // smooth slow down and speed up
     blend += (active ? 4 : -4) * dt;
     blend = blend < 0 ? 0 : blend > 1 ? 1 : blend;
+    if (cinematic || (!driving && !usable)) blend = 0; // walking: off at once
     if (blend > 0 || before > 0) *timeScale = 1.0f - (1.0f - speed) * blend;
+
+    if (!usable) return;                 // no button or bar; touches go to the game
 
     float sx = screen->width / 640.0f, sy = screen->height / 448.0f;
     float cx = btnX * sx, cy = btnY * sy, half = btnSize * sy / 2;
@@ -358,6 +382,13 @@ ON_MOD_LOAD() {
     SYM(TextureCreate, "_Z15RwTextureCreateP8RwRaster");
     SYM(FindPlayerPed, "_Z13FindPlayerPedi");
     SYM(FindPlayerVehicle, "_Z17FindPlayerVehicleib");
+    SYM(IsWideScreen, "_Z12IsWideScreenv");
+    SYM(GetPad, "_ZN4CPad6GetPadEi");
+    SYM(GetTarget, "_ZN4CPad9GetTargetEb");
+    SYM(Appearance, "_ZNK8CVehicle20GetVehicleAppearanceEv");
+    SYM(cutscene, "_ZN12CCutsceneMgr10ms_runningE");
+    SYM(displayHud, "_ZN11CTheScripts11bDisplayHudE");
+    SYM(menusOpen, "_ZN11CMenuSystem16num_menus_in_useE");
     SYM(timeScale, "_ZN6CTimer13ms_fTimeScaleE");
     SYM(screen, "RsGlobal");
     HOOK(CarWheel, aml->GetSym(game, "_ZN8CVehicle12ProcessWheelER7CVectorS1_S1_S1_ifffcPfP11tWheelStatet"));
